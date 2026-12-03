@@ -11,6 +11,15 @@ type SuggestionIconProps = {
 // Served by crates/fig_desktop/src/protocol/icons.rs; also the fallback for unknown suggestion
 // types below.
 const GENERIC_ICON = "fig://icon?type=box";
+const GENERIC_ICON_URL = new URL(GENERIC_ICON);
+const STATIC_TYPE_ICONS: Partial<Record<SuggestionType, URL>> = {
+  subcommand: new URL("fig://icon?type=command"),
+  option: new URL("fig://icon?type=option"),
+  shortcut: new URL(localProtocol("template", "?color=3498db&badge=💡")),
+  "auto-execute": new URL("fig://icon?type=carrot"),
+  arg: new URL("fig://icon?type=box"),
+  mixin: new URL(localProtocol("template", "?color=628dad&badge=➡️")),
+};
 
 const transformIconUri = (icon: URL): URL => {
   let { host } = icon;
@@ -21,11 +30,15 @@ const transformIconUri = (icon: URL): URL => {
     if (icon.protocol === "icon:" || icon.protocol === "data:") {
       return icon;
     }
-    return new URL(GENERIC_ICON);
+    return GENERIC_ICON_URL;
   }
 
   if (host === "" && fig.constants?.newUriFormat) {
     host = "path";
+  }
+
+  if (host === icon.host) {
+    return icon;
   }
 
   return new URL(`fig://${host}${icon.pathname}${icon.search}${icon.hash}`);
@@ -128,24 +141,14 @@ const SuggestionIcon = ({ suggestion, iconPath, style }: SuggestionIconProps) =>
   }
 
   if (!img) {
-    const srcMap: Partial<Record<SuggestionType | "other", URL>> = {
-      folder: new URL(
+    let src: URL;
+    if (type === "folder" || type === "file") {
+      src = new URL(
         localProtocol("path", `${iconPath}${name}`, Boolean(fig.constants?.newUriFormat)),
-      ),
-      file: new URL(
-        localProtocol("path", `${iconPath}${name}`, Boolean(fig.constants?.newUriFormat)),
-      ),
-      subcommand: transformIconUri(new URL("fig://icon?type=command")),
-      option: transformIconUri(new URL("fig://icon?type=option")),
-      shortcut: new URL(localProtocol("template", "?color=3498db&badge=💡")),
-      "auto-execute": transformIconUri(new URL("fig://icon?type=carrot")),
-      arg: transformIconUri(new URL("fig://icon?type=box")),
-      mixin: new URL(localProtocol("template", "?color=628dad&badge=➡️")),
-    };
-
-    const src =
-      (type && srcMap[type] ? srcMap[type] : undefined) ??
-      new URL(localProtocol("icon", "?type=box"));
+      );
+    } else {
+      src = (type ? STATIC_TYPE_ICONS[type] : undefined) ?? GENERIC_ICON_URL;
+    }
 
     img = renderIcon(src, height ?? 0);
   }

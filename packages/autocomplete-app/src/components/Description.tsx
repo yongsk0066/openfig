@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useRef, useMemo } from "react";
+import { useEffect, useRef, useMemo } from "react";
 import type { Suggestion, Arg } from "@fig/shared/internal";
 import { getMaxHeight, POPOUT_WIDTH } from "../window";
 import { useAutocompleteStore } from "../state";
@@ -73,19 +73,14 @@ const Description = ({
     );
   }, [settings]);
 
-  const setDescriptionScroll = useCallback(
-    (scroll: number) => {
-      if (descriptionRef && descriptionRef.current) {
-        descriptionRef.current.scrollLeft = scroll;
-      }
-    },
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-    [descriptionRef.current],
-  );
-
+  const prevArgRef = useRef(currentArg);
   useEffect(() => {
-    setDescriptionScroll(0);
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    if (prevArgRef.current !== currentArg) {
+      prevArgRef.current = currentArg;
+      if (descriptionRef.current) {
+        descriptionRef.current.scrollLeft = 0;
+      }
+    }
   }, [currentArg]);
 
   const itemType = selectedItem?.type || "";

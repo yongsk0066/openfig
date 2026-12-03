@@ -139,7 +139,6 @@ function App() {
 
   const [systemTheme] = useSystemTheme();
   const [isShaking, shake] = useShake();
-  const isLoadingSuggestions = useAutocompleteStore((state) => state.parsing);
   const [windowState, setWindowState] = useState({
     isDescriptionSeparate: false,
     isAboveCursor: true,
@@ -172,13 +171,11 @@ function App() {
     }));
   }, [settingsHeight, settingsWidth]);
 
-  const isLoading = isLoadingSuggestions || generatorStates.some(({ loading }) => loading);
+  const isLoading = parsing || generatorStates.some(({ loading }) => loading);
 
   useEffect(() => {
     // Default font-size is 12.8px (0.8em) and default row size is 20px = 12.8 * 1.5625
     // Row height should scale accordingly with font-size
-    console.log("settingsFontSize", settingsFontSize);
-
     const fontSize =
       typeof settingsFontSize === "number" && settingsFontSize > 0 ? settingsFontSize : 12.8;
 
@@ -209,14 +206,14 @@ function App() {
   }, [alwaysShowDescription]);
 
   // Effect hooks into fig autocomplete events, parser, async generator results, and keypresses.
-  const toggleDescriptionPopout = () => {
+  const toggleDescriptionPopout = useCallback(() => {
     setWindowState((state) => ({
       // if we are bringing the description back to the suggestion list, set isAboveCursor to false.
       isAboveCursor: state.isDescriptionSeparate ? false : state.isAboveCursor,
       isDescriptionSeparate: !state.isDescriptionSeparate,
       descriptionPosition: "unknown",
     }));
-  };
+  }, []);
 
   const changeSize = useCallback((direction: Direction): void => {
     // --font-size is read from the stylesheet as " 12.8px". We just want the number
@@ -280,16 +277,24 @@ function App() {
       })
         .then(({ isAbove, isClipped }) => {
           if (isMostRecentEffect) {
-            setWindowState((state) =>
-              state.isDescriptionSeparate || Boolean(suggestions[selectedIndex]?.previewComponent)
-                ? {
-                    ...state,
-                    descriptionPosition: isClipped ? "left" : "right",
-                    isAboveCursor: isAbove ?? false,
-                    previewPosition: isClipped ? "left" : "right",
-                  }
-                : state,
-            );
+            setWindowState((state) => {
+              if (!state.isDescriptionSeparate && !suggestions[selectedIndex]?.previewComponent) {
+                return state;
+              }
+              const nextDescriptionPosition: DescriptionPosition = isClipped ? "left" : "right";
+              const nextIsAboveCursor = isAbove ?? false;
+              if (
+                state.descriptionPosition === nextDescriptionPosition &&
+                state.isAboveCursor === nextIsAboveCursor
+              ) {
+                return state;
+              }
+              return {
+                ...state,
+                descriptionPosition: nextDescriptionPosition,
+                isAboveCursor: nextIsAboveCursor,
+              };
+            });
           }
         })
         .catch((err) => {
@@ -335,18 +340,28 @@ function App() {
       WindowPosition.setFrame(frame)
         .then(({ isClipped, isAbove }) => {
           if (revision !== resizeRevision.current) return;
-          setWindowState((state) =>
-            state.isDescriptionSeparate ||
-            devMode ||
-            Boolean(suggestions[selectedIndex]?.previewComponent)
-              ? {
-                  ...state,
-                  descriptionPosition: isClipped ? "left" : "right",
-                  isAboveCursor: isAbove ?? false,
-                  previewPosition: isClipped ? "left" : "right",
-                }
-              : state,
-          );
+          setWindowState((state) => {
+            if (
+              !state.isDescriptionSeparate &&
+              !devMode &&
+              !suggestions[selectedIndex]?.previewComponent
+            ) {
+              return state;
+            }
+            const nextDescriptionPosition: DescriptionPosition = isClipped ? "left" : "right";
+            const nextIsAboveCursor = isAbove ?? false;
+            if (
+              state.descriptionPosition === nextDescriptionPosition &&
+              state.isAboveCursor === nextIsAboveCursor
+            ) {
+              return state;
+            }
+            return {
+              ...state,
+              descriptionPosition: nextDescriptionPosition,
+              isAboveCursor: nextIsAboveCursor,
+            };
+          });
         })
         .catch((err) => {
           logger.debug("Unable to set window position", { err });
@@ -357,6 +372,7 @@ function App() {
       windowState.descriptionPosition,
       hasSpecialArgDescription,
       isHidden,
+      devMode,
       // oxlint-disable-next-line react-hooks/exhaustive-deps
       suggestions[selectedIndex]?.previewComponent,
     ],
@@ -426,7 +442,7 @@ function App() {
 
   let contents: React.ReactNode;
 
-  if (isLoading) {
+  if (isLoading && !hasSuggestions) {
     contents = <LoadingIcon />;
   } else {
     contents = (

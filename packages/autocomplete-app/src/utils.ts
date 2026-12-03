@@ -29,27 +29,47 @@ const NEW_LOG_FN = (...content: unknown[]) => {
   );
 };
 
-export function runPipingConsoleMethods<T>(fn: () => T) {
+let activeConsolePipes = 0;
+
+export function runPipingConsoleMethods<T>(fn: () => T): T {
+  const piped = pipeConsoleMethods();
   try {
-    pipeConsoleMethods();
-    return fn();
-  } finally {
-    restoreConsoleMethods();
+    const result = fn();
+    if (
+      piped &&
+      result !== null &&
+      (typeof result === "object" || typeof result === "function") &&
+      "finally" in result &&
+      typeof result.finally === "function"
+    ) {
+      return result.finally(restoreConsoleMethods) as T;
+    }
+    if (piped) restoreConsoleMethods();
+    return result;
+  } catch (error) {
+    if (piped) restoreConsoleMethods();
+    throw error;
   }
 }
 
-export function pipeConsoleMethods() {
-  if (isInDevMode()) {
+export function pipeConsoleMethods(): boolean {
+  if (!isInDevMode()) return false;
+  if (activeConsolePipes === 0) {
     console.log = NEW_LOG_FN;
     console.warn = NEW_LOG_FN;
     console.error = NEW_LOG_FN;
   }
+  activeConsolePipes++;
+  return true;
 }
 
 export function restoreConsoleMethods() {
-  if (isInDevMode()) {
-    console.log = DEFAULT_CONSOLE.log;
-    console.warn = DEFAULT_CONSOLE.warn;
-    console.error = DEFAULT_CONSOLE.error;
+  if (activeConsolePipes > 0) {
+    activeConsolePipes--;
+    if (activeConsolePipes === 0) {
+      console.log = DEFAULT_CONSOLE.log;
+      console.warn = DEFAULT_CONSOLE.warn;
+      console.error = DEFAULT_CONSOLE.error;
+    }
   }
 }

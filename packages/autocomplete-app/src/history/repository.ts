@@ -478,28 +478,34 @@ export function createHistoryRepository(
         historySources = { ...historySources, [shell ?? "customCommand"]: result };
         changed();
       };
-      // Publish recent rows first. Keyset pagination bounds each query and freezes the snapshot
-      // against concurrent inserts; the final catch-up incorporates commits during startup.
+      // Publish the newest batch immediately for fast startup suggestions, then accumulate
+      // remaining historical batches (up to a bounded cap) without O(N^2) re-copying/re-indexing.
+      const MAX_STARTUP_HISTORY_ROWS = 5_000;
       const [watermark] = await query("SELECT COALESCE(MAX(id), 0) AS id FROM history", []);
       signal?.throwIfAborted();
       const high = Number(watermark.id);
       let before = high + 1;
       let lastYield = ports.timing.now();
-      let entries: HistoryEntry[] = [];
-      while (before > 1) {
+      let totalRows = 0;
+      const batches: HistoryEntry[][] = [];
+      while (before > 1 && totalRows < MAX_STARTUP_HISTORY_ROWS) {
         signal?.throwIfAborted();
+        const limit = Math.min(500, MAX_STARTUP_HISTORY_ROWS - totalRows);
         const rows = await query(
-          "SELECT id, command, shell, session_id, cwd, start_time, exit_code FROM history WHERE id < ? ORDER BY id DESC LIMIT 500",
+          `SELECT id, command, shell, session_id, cwd, start_time, exit_code FROM history WHERE id < ? ORDER BY id DESC LIMIT ${limit}`,
           [String(before)],
         );
         signal?.throwIfAborted();
         if (!rows.length) break;
         const source = await loadHistorySource(mapRows(rows.toReversed()), aliases, signal);
         signal?.throwIfAborted();
-        entries = [...source.entries, ...entries];
-        publish(entries, changed);
+        batches.push(source.entries);
+        totalRows += rows.length;
+        if (batches.length === 1) {
+          publish(source.entries, changed);
+        }
         before = Number(rows[rows.length - 1].id);
-        if (rows.length < 500) break;
+        if (rows.length < limit) break;
         // IPC normally yields already; bound CPU slices without a timer for every small batch.
         if (ports.timing.now() - lastYield >= 8) {
           await ports.timing.delay(0, signal);
@@ -507,7 +513,12 @@ export function createHistoryRepository(
         }
       }
       signal?.throwIfAborted();
-      if (!entries.length) publish([], changed);
+      if (batches.length === 0) {
+        publish([], changed);
+      } else if (batches.length > 1) {
+        const entries = batches.toReversed().flat();
+        publish(entries, changed);
+      }
       lastId = high;
       initialized = true;
       const command = getSetting<string>(SETTINGS.HISTORY_COMMAND);
@@ -515,7 +526,9 @@ export function createHistoryRepository(
         await loadHistoryCommand(command);
       } else {
         await loadHistoryCommand("fc -R; fc -ln 1", "zsh").catch(() => {});
-        await loadHistoryCommand("fc -ln 1", "bash").catch(() => {});
+        if (getSetting<boolean>(SETTINGS.HISTORY_MERGE_SHELLS)) {
+          await loadHistoryCommand("fc -ln 1", "bash").catch(() => {});
+        }
       }
       signal?.throwIfAborted();
       await readNewRows(aliases, signal, changed);

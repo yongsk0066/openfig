@@ -10,11 +10,13 @@ use accessibility::{
 };
 use accessibility_sys::{
     AXUIElementCopyParameterizedAttributeValue,
+    AXUIElementIsAttributeSettable,
     AXValue,
     AXValueCreate,
     AXValueGetValue,
     AXValueRef,
     kAXBoundsForRangeParameterizedAttribute,
+    kAXTextAreaRole,
     kAXValueTypeCFRange,
 };
 use core_foundation::base::{
@@ -34,6 +36,7 @@ pub struct CaretPosition {
     pub valid: bool,
     pub x: f64,
     pub y: f64,
+    pub width: f64,
     pub height: f64,
 }
 
@@ -41,15 +44,32 @@ const INVALID_CARET_POSITION: CaretPosition = CaretPosition {
     valid: false,
     x: 0.0,
     y: 0.0,
+    width: 0.0,
     height: 0.0,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CaretRange {
+    CharacterCell,
+    TextAreaInsertion,
+}
+
+impl CaretRange {
+    fn accepts(self, range: CFRange) -> bool {
+        let max_length = match self {
+            Self::CharacterCell => 1,
+            Self::TextAreaInsertion => 0,
+        };
+        (0..isize::MAX).contains(&range.location) && (0..=max_length).contains(&range.length)
+    }
+}
 
 /// Query the focused element of one application. Every AX/CF handle is local to this call;
 /// no shared UIElement or system-wide focus reference crosses a thread boundary.
 /// Returns an invalid rectangle on missing focus, unsupported attributes or mismatched types.
 pub fn get_caret_position(
     pid: accessibility_sys::pid_t,
-    extend_range: bool,
+    mode: CaretRange,
     budget: &mut crate::query_budget::QueryBudget,
 ) -> CaretPosition {
     let application = AXUIElement::application(pid);
@@ -58,6 +78,9 @@ pub fn get_caret_position(
     else {
         return INVALID_CARET_POSITION;
     };
+    if mode == CaretRange::TextAreaInsertion && !is_terminal_text_area(&focused_element, budget) {
+        return INVALID_CARET_POSITION;
+    }
     let Some(selected_range_value): Option<CFType> = budget.run(&focused_element, || {
         focused_element.attribute(&AXAttribute::selected_range()).ok()
     }) else {
@@ -87,15 +110,14 @@ pub fn get_caret_position(
         },
     };
 
-    // A selection is not a caret. Reject before allocating its extended range.
-    if selected_text_range.length > 1 {
-        debug!("selectedRange length > 1");
+    if !mode.accepts(selected_text_range) {
+        debug!("Invalid insertion range");
         return INVALID_CARET_POSITION;
     }
 
     // SAFETY: AXValueCreate copies the live CFRange. Its non-null Create result is
     // immediately owned, so errors below release it too. The original remains borrowed.
-    let extended_range = if extend_range {
+    let extended_range = if mode == CaretRange::CharacterCell {
         let updated_range = CFRange::init(selected_text_range.location, 1);
         let raw = unsafe { AXValueCreate(kAXValueTypeCFRange, std::ptr::from_ref(&updated_range).cast()) };
         if raw.is_null() {
@@ -131,21 +153,53 @@ pub fn get_caret_position(
     let Some(select_rect) = select_bounds.as_rect() else {
         return INVALID_CARET_POSITION;
     };
-    // Sanity check: prevents flashing autocomplete in bottom corner
-    if select_rect.size.width == 0.0 && select_rect.size.height == 0.0 {
-        debug!("Prevents flashing autocomplete in bottom corner");
+    if !select_rect.origin.x.is_finite()
+        || !select_rect.origin.y.is_finite()
+        || !select_rect.size.width.is_finite()
+        || select_rect.size.width < 0.0
+        || !select_rect.size.height.is_finite()
+        || select_rect.size.height <= 0.0
+    {
         return INVALID_CARET_POSITION;
     }
 
-    // Tauri uses Quartz coordinates (don't need to convert coordinates to Cocoa like macos)
+    if mode == CaretRange::TextAreaInsertion
+        && budget.run(&application, || application.attribute(&AXAttribute::focused_ui()).ok()) != Some(focused_element)
+    {
+        return INVALID_CARET_POSITION;
+    }
+
     let result = CaretPosition {
         valid: true,
         x: select_rect.origin.x,
         y: select_rect.origin.y,
+        width: select_rect.size.width,
         height: select_rect.size.height,
     };
     debug!("Got position {result:?}");
     result
+}
+
+// Rex exposes both its terminal and its session filter as AXTextArea. The terminal
+// publishes read-only screen text; editable controls let AX clients replace their value.
+fn is_terminal_text_area(element: &AXUIElement, budget: &mut crate::query_budget::QueryBudget) -> bool {
+    let role = budget.run(element, || element.attribute(&AXAttribute::role()).ok());
+    if !role.is_some_and(|role| role == kAXTextAreaRole) {
+        return false;
+    }
+    budget.run(element, || {
+        let value = AXAttribute::value();
+        let mut settable = false;
+        // SAFETY: both CF objects live through the call and the out-parameter is valid.
+        let status = unsafe {
+            AXUIElementIsAttributeSettable(
+                element.as_concrete_TypeRef(),
+                value.as_CFString().as_concrete_TypeRef(),
+                &mut settable,
+            )
+        };
+        (status == 0).then_some(settable)
+    }) == Some(false)
 }
 
 // SAFETY: `raw` must be null or an AXValue Create/Copy result whose +1 ownership is transferred
@@ -163,6 +217,16 @@ unsafe fn own_ax_value(raw: AXValueRef) -> Option<AXValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn insertion_accepts_the_end_of_text_and_rejects_selection_or_missing_offsets() {
+        assert!(CaretRange::TextAreaInsertion.accepts(CFRange::init(73, 0)));
+        assert!(!CaretRange::TextAreaInsertion.accepts(CFRange::init(73, 1)));
+        assert!(CaretRange::CharacterCell.accepts(CFRange::init(73, 1)));
+        for location in [-1, isize::MAX] {
+            assert!(!CaretRange::TextAreaInsertion.accepts(CFRange::init(location, 0)));
+        }
+    }
+
     #[test]
     fn owned_range_is_released_on_normal_and_early_return_paths() {
         // SAFETY: Both Create calls use the matching CFRange layout. The cloned witness retains

@@ -1,6 +1,10 @@
 use std::time::Duration;
 
 use fig_util::terminal::CompletionAnchor;
+use macos_utils::caret_position::{
+    CaretRange,
+    get_caret_position,
+};
 use macos_utils::query_budget::QueryBudget;
 use macos_utils::window_server::UIElement;
 
@@ -17,9 +21,6 @@ pub(super) struct NativeCaret {
 }
 impl NativeCaret {
     pub fn query(&mut self, request: Request) -> Option<AnchorRect> {
-        if request.anchor == CompletionAnchor::InputMethod {
-            return None;
-        }
         if self.target != Some(request.target) {
             self.tree = None;
             self.target = Some(request.target);
@@ -33,39 +34,49 @@ impl NativeCaret {
         if window.query(&mut budget, || unsafe { window.get_window_id().ok() })? != request.target.window_id {
             return None;
         }
-        let rect = if request.anchor == CompletionAnchor::Xterm {
-            self.tree = self
-                .tree
-                .as_ref()
-                .and_then(|cached| {
-                    cached.iter().fold(None::<Vec<UIElement>>, |accum, item| match accum {
-                        Some(mut path) => {
-                            path.push(item.clone());
-                            Some(path)
-                        },
-                        None => item.find_x_term_caret_tree(&mut budget),
+        let rect = match request.anchor {
+            CompletionAnchor::InputMethod => return None,
+            CompletionAnchor::Xterm => {
+                self.tree = self
+                    .tree
+                    .as_ref()
+                    .and_then(|cached| {
+                        cached.iter().fold(None::<Vec<UIElement>>, |accum, item| match accum {
+                            Some(mut path) => {
+                                path.push(item.clone());
+                                Some(path)
+                            },
+                            None => item.find_x_term_caret_tree(&mut budget),
+                        })
                     })
-                })
-                .or_else(|| window.find_x_term_caret_tree(&mut budget));
-            let leaf = self.tree.as_ref()?.first()?;
-            let rect = leaf.query(&mut budget, || leaf.frame().ok())?;
-            AnchorRect {
-                x: rect.origin.x,
-                y: rect.origin.y,
-                width: rect.size.width,
-                height: rect.size.height,
-            }
-        } else {
-            let caret = macos_utils::caret_position::get_caret_position(request.target.pid, true, &mut budget);
-            if !caret.valid {
-                return None;
-            }
-            AnchorRect {
-                x: caret.x,
-                y: caret.y,
-                width: 10.0,
-                height: caret.height,
-            }
+                    .or_else(|| window.find_x_term_caret_tree(&mut budget));
+                let leaf = self.tree.as_ref()?.first()?;
+                let rect = leaf.query(&mut budget, || leaf.frame().ok())?;
+                AnchorRect {
+                    x: rect.origin.x,
+                    y: rect.origin.y,
+                    width: rect.size.width,
+                    height: rect.size.height,
+                }
+            },
+            CompletionAnchor::TextRange | CompletionAnchor::InsertionPoint => {
+                let insertion = request.anchor == CompletionAnchor::InsertionPoint;
+                let mode = if insertion {
+                    CaretRange::TextAreaInsertion
+                } else {
+                    CaretRange::CharacterCell
+                };
+                let caret = get_caret_position(request.target.pid, mode, &mut budget);
+                if !caret.valid {
+                    return None;
+                }
+                AnchorRect {
+                    x: caret.x,
+                    y: caret.y,
+                    width: if insertion { caret.width } else { 10.0 },
+                    height: caret.height,
+                }
+            },
         };
         // Reject an app-local window switch that occurred during the potentially slow query.
         let current = app.query(&mut budget, || app.focused_window().ok())?;

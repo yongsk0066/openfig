@@ -16,6 +16,7 @@ use strum::{
 pub const MACOS_TERMINALS: &[Terminal] = &[
     Terminal::Iterm,
     Terminal::Ghostty,
+    Terminal::Rex,
     Terminal::Tabby,
     Terminal::TerminalApp,
     Terminal::VSCodeInsiders,
@@ -55,6 +56,8 @@ pub fn xterm_bundle_ids() -> &'static [&'static str] {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompletionAnchor {
     TextRange,
+    /// Query bounds for the empty insertion range, including at the end of the buffer.
+    InsertionPoint,
     Xterm,
     /// The terminal exposes its caret through the macOS text input client.
     InputMethod,
@@ -68,6 +71,7 @@ pub enum Terminal {
     Iterm,
     /// Ghostty native terminal
     Ghostty,
+    Rex,
     /// Native macOS terminal
     TerminalApp,
     /// Hyper terminal
@@ -109,6 +113,7 @@ impl fmt::Display for Terminal {
         match self {
             Terminal::Iterm => write!(f, "iTerm 2"),
             Terminal::Ghostty => write!(f, "Ghostty"),
+            Terminal::Rex => write!(f, "Rex"),
             Terminal::TerminalApp => write!(f, "macOS"),
             Terminal::Hyper => write!(f, "Hyper"),
             Terminal::VSCode => write!(f, "VSCode"),
@@ -208,6 +213,7 @@ impl Terminal {
         match self {
             Terminal::Iterm => "iterm".into(),
             Terminal::Ghostty => "ghostty".into(),
+            Terminal::Rex => "rex".into(),
             Terminal::TerminalApp => "terminal".into(),
             Terminal::Hyper => "hyper".into(),
             Terminal::VSCode => "vscode".into(),
@@ -234,6 +240,7 @@ impl Terminal {
         match self {
             Terminal::Iterm => Some("com.googlecode.iterm2".into()),
             Terminal::Ghostty => Some("com.mitchellh.ghostty".into()),
+            Terminal::Rex => Some("com.superlogical.rex".into()),
             Terminal::TerminalApp => Some("com.apple.Terminal".into()),
             Terminal::Hyper => Some("co.zeit.hyper".into()),
             Terminal::VSCode => Some("com.microsoft.VSCode".into()),
@@ -255,6 +262,7 @@ impl Terminal {
         let res = match bundle {
             "com.googlecode.iterm2" => Terminal::Iterm,
             "com.mitchellh.ghostty" | "com.mitchellh.ghostty.debug" => Terminal::Ghostty,
+            "com.superlogical.rex" => Terminal::Rex,
             "com.apple.Terminal" => Terminal::TerminalApp,
             "co.zeit.hyper" => Terminal::Hyper,
             "com.microsoft.VSCode" => Terminal::VSCode,
@@ -276,6 +284,8 @@ impl Terminal {
     pub fn completion_anchor(&self) -> CompletionAnchor {
         if matches!(self, Self::Ghostty) {
             CompletionAnchor::InputMethod
+        } else if matches!(self, Self::Rex) {
+            CompletionAnchor::InsertionPoint
         } else if self.is_xterm() {
             CompletionAnchor::Xterm
         } else {
@@ -302,6 +312,7 @@ impl Terminal {
     pub fn executable_names(&self) -> &'static [&'static str] {
         match self {
             Terminal::Ghostty => &["ghostty", "Ghostty"],
+            Terminal::Rex => &["Rex"],
             Terminal::VSCode => &["code"],
             Terminal::VSCodeInsiders => &["code-insiders"],
             Terminal::Hyper => &["hyper"],
@@ -331,6 +342,7 @@ impl Terminal {
         Some(match term_program {
             "iTerm.app" => Terminal::Iterm,
             "ghostty" => Terminal::Ghostty,
+            "rex" => Terminal::Rex,
             "Apple_Terminal" => Terminal::TerminalApp,
             "Hyper" => Terminal::Hyper,
             "Tabby" => Terminal::Tabby,
@@ -346,6 +358,21 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rex_shell_and_app_select_the_same_native_insertion_point() {
+        let terminal = Terminal::from_term_program("rex", Context::new().env());
+        assert_eq!(terminal, Some(Terminal::Rex));
+        assert_eq!(Terminal::from_bundle_id("com.superlogical.rex"), terminal);
+        assert_eq!(Terminal::Rex.to_bundle_id().as_deref(), Some("com.superlogical.rex"));
+        assert!(MACOS_TERMINALS.contains(&Terminal::Rex));
+        assert_eq!(Terminal::Rex.completion_anchor(), CompletionAnchor::InsertionPoint);
+        assert_eq!(
+            Terminal::try_from_cmdline("/Applications/Rex.app/Contents/MacOS/Rex", MACOS_TERMINALS),
+            terminal
+        );
+        assert_eq!(Terminal::try_from_cmdline("/usr/local/bin/rex", MACOS_TERMINALS), None);
+    }
 
     #[test]
     fn ghostty_identification_uses_native_caret_path() {

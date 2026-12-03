@@ -22,6 +22,14 @@ const integrationOptions = [
         inverted: true,
       },
       {
+        id: "integrations.rex.disabled",
+        title: "Rex",
+        description: `Show ${PRODUCT_NAME} at the cursor in local zsh panes`,
+        type: "boolean",
+        default: false,
+        inverted: true,
+      },
+      {
         id: "integrations.hyper.disabled",
         title: "Hyper",
         description: `Add ${PRODUCT_NAME} to Hyper`,

@@ -497,8 +497,7 @@ impl DebugSubcommand {
                                 std::fs::write(
                                     tmp_dir.path().join(".zshrc"),
                                     format!("eval \"$({CLI_BINARY_NAME} init zsh post)\""),
-                                )
-                                .unwrap();
+                                )?;
 
                                 command.env("ZDOTDIR", tmp_dir.path());
                             },
@@ -507,14 +506,15 @@ impl DebugSubcommand {
                         println!("Starting {PRODUCT_NAME} debug shell");
                         println!();
 
-                        let mut output = command.spawn()?;
-                        if !output.wait()?.success() {
-                            panic!();
-                        }
+                        let status = command.spawn()?.wait()?;
 
                         println!();
                         println!("Ending {PRODUCT_NAME} debug shell");
                         println!();
+
+                        if !status.success() {
+                            return Ok(ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1)));
+                        }
                     },
                     None => error!("Could not determine current shell or shell not supported"),
                 }

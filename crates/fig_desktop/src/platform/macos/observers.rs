@@ -38,6 +38,7 @@ impl PlatformState {
             self.main_thread,
             tx,
             APP_BUNDLE_ID,
+            fig_util::terminal::tracked_bundle_ids(),
             fig_util::terminal::xterm_bundle_ids(),
         ));
 

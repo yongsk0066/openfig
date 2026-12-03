@@ -5,7 +5,7 @@ use std::path::{
 };
 use std::sync::{
     Arc,
-    LazyLock,
+    OnceLock,
 };
 use std::time::{
     Duration,
@@ -39,17 +39,20 @@ const SELECT_ALL_STATE: &str = "SELECT key, value FROM state";
 const UPSERT_STATE: &str = "INSERT OR REPLACE INTO state (key, value) VALUES (?1, ?2)";
 const DELETE_STATE: &str = "DELETE FROM state WHERE key = ?1";
 
-static DATABASE: LazyLock<Result<Db, DbOpenError>> = LazyLock::new(|| {
-    let db = Db::new().map_err(|e| DbOpenError(e.to_string()))?;
-    db.migrate().map_err(|e| DbOpenError(e.to_string()))?;
-    Ok(db)
-});
+static DATABASE: OnceLock<Db> = OnceLock::new();
+static DATABASE_INIT: Mutex<()> = Mutex::new(());
 
 pub(crate) fn database() -> Result<&'static Db, DbOpenError> {
-    match DATABASE.as_ref() {
-        Ok(db) => Ok(db),
-        Err(err) => Err(err.clone()),
+    if let Some(db) = DATABASE.get() {
+        return Ok(db);
     }
+    let _guard = DATABASE_INIT.lock();
+    if let Some(db) = DATABASE.get() {
+        return Ok(db);
+    }
+    let db = Db::new().map_err(|e| DbOpenError(e.to_string()))?;
+    db.migrate().map_err(|e| DbOpenError(e.to_string()))?;
+    Ok(DATABASE.get_or_init(|| db))
 }
 
 #[derive(Debug)]
@@ -127,24 +130,30 @@ impl Db {
     /// a power loss can still lose the last UI-state transactions.
     fn configure(conn: &Connection) -> Result<()> {
         const BUDGET: Duration = Duration::from_secs(5);
-        let start = Instant::now();
-        loop {
-            conn.busy_timeout(BUDGET.saturating_sub(start.elapsed()))?;
-            match conn.execute_batch("PRAGMA journal_mode = WAL;") {
-                // Concurrent first opens can fail a journal-mode lock upgrade without invoking
-                // SQLite's busy handler. Retry outside a transaction with one total budget.
-                Err(Error::SqliteFailure(error, _))
-                    if error.code == rusqlite::ErrorCode::DatabaseBusy && start.elapsed() < BUDGET =>
-                {
-                    std::thread::sleep(Duration::from_millis(10).min(BUDGET.saturating_sub(start.elapsed())));
-                },
-                result => {
-                    result?;
-                    break;
-                },
-            }
-        }
         conn.busy_timeout(BUDGET)?;
+        let already_wal = conn
+            .query_row("PRAGMA journal_mode;", [], |row| row.get::<_, String>(0))
+            .is_ok_and(|mode| mode.eq_ignore_ascii_case("wal"));
+        if !already_wal {
+            let start = Instant::now();
+            loop {
+                conn.busy_timeout(BUDGET.saturating_sub(start.elapsed()))?;
+                match conn.execute_batch("PRAGMA journal_mode = WAL;") {
+                    // Concurrent first opens can fail a journal-mode lock upgrade without invoking
+                    // SQLite's busy handler. Retry outside a transaction with one total budget.
+                    Err(Error::SqliteFailure(error, _))
+                        if error.code == rusqlite::ErrorCode::DatabaseBusy && start.elapsed() < BUDGET =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10).min(BUDGET.saturating_sub(start.elapsed())));
+                    },
+                    result => {
+                        result?;
+                        break;
+                    },
+                }
+            }
+            conn.busy_timeout(BUDGET)?;
+        }
         conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
         Ok(())
     }
@@ -163,6 +172,13 @@ impl Db {
 
     pub(crate) fn migrate(&self) -> Result<()> {
         let mut conn = self.conn();
+        // Fast path: skip the exclusive writer reservation when all migrations are already present.
+        let max_version = max_migration_version(&conn);
+        if max_version.is_some() && (0..MIGRATIONS.len()).all(|v| has_migration(&conn, v, max_version).unwrap_or(false))
+        {
+            return Ok(());
+        }
+
         // Acquire the writer reservation before reading migration state. A deferred read-to-write
         // upgrade can return SQLITE_BUSY_SNAPSHOT immediately, bypassing the busy timeout.
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

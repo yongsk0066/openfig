@@ -22,6 +22,7 @@ coverage/
 
 # Python
 __pycache__
+.ruff_cache/
 .venv
 
 # Ignore all compiled protobuf artifacts

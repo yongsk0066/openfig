@@ -136,6 +136,7 @@ pub type WryIdMap = HashMap<WryWindowId, Rc<WindowState>, FnvBuildHasher>;
 
 pub struct WebviewManager {
     show_dashboard_after_launch: bool,
+    pending_dashboard: Option<DashboardOptions>,
     fig_id_map: FigIdMap,
     window_id_map: WryIdMap,
     event_loop: EventLoop,
@@ -181,6 +182,7 @@ impl WebviewManager {
 
         Ok(Self {
             show_dashboard_after_launch,
+            pending_dashboard: None,
             fig_id_map: Default::default(),
             window_id_map: Default::default(),
             event_loop,
@@ -190,6 +192,12 @@ impl WebviewManager {
             notifications_state,
             api_state,
         })
+    }
+
+    /// Defer Dashboard WebView/WebContext creation until an activating window event arrives,
+    /// avoiding an idle pair of WebKit helper processes on `--no-dashboard` and login launches.
+    pub fn configure_dashboard(&mut self, options: DashboardOptions) {
+        self.pending_dashboard = Some(options);
     }
 
     fn insert_webview(
@@ -305,6 +313,15 @@ impl WebviewManager {
             }));
         }
 
+        let mut fig_id_map = self.fig_id_map;
+        let mut window_id_map = self.window_id_map;
+        let mut pending_dashboard = self.pending_dashboard;
+        let show_dashboard_after_launch = self.show_dashboard_after_launch;
+        let shell_sessions = self.shell_sessions;
+        let platform_state = self.platform_state;
+        let notifications_state = self.notifications_state;
+        let api_state = self.api_state;
+
         self.event_loop.run(move |event, window_target, control_flow| {
             *control_flow = ControlFlow::Wait;
             let _event_measure = crate::latency::Measure::new(event_stage(&event));
@@ -314,7 +331,7 @@ impl WebviewManager {
                 WryEvent::LoopDestroyed => tasks.abort_all(),
                 WryEvent::NewEvents(StartCause::Init) => {
                     info!("{PRODUCT_NAME} has started");
-                    if self.show_dashboard_after_launch && !crate::login_item::launched_at_login() {
+                    if show_dashboard_after_launch && !crate::login_item::launched_at_login() {
                         proxy.send_event_or_log(Event::WindowEvent { window_id: DASHBOARD_ID, window_event: WindowEvent::Show });
                     }
                     crate::login_item::apply();
@@ -329,7 +346,7 @@ impl WebviewManager {
                     }
                 },
                 WryEvent::WindowEvent { event, window_id, .. } => {
-                    if let Some(window_state) = self.window_id_map.get(&window_id) {
+                    if let Some(window_state) = window_id_map.get(&window_id) {
                         window_state.invalidate_geometry_screen();
                         match event {
                             WryWindowEvent::CloseRequested => {
@@ -378,7 +395,7 @@ impl WebviewManager {
                 },
                 WryEvent::UserEvent(event) => {
                     let event = match event {
-                        Event::PageEvent { epoch, event } if epoch == self.api_state.page_epoch.current() => *event,
+                        Event::PageEvent { epoch, event } if epoch == api_state.page_epoch.current() => *event,
                         Event::PageEvent { .. } => return,
                         event => event,
                     };
@@ -395,9 +412,8 @@ impl WebviewManager {
                                     if crate::latency::enabled() && delivery.window == AUTOCOMPLETE_ID {
                                         crate::latency::record("main-queue", &batch.session.to_string(), delivery.notification.context.as_ref().and_then(|c| c.input_revision), Some(batch.received.elapsed().as_secs_f64() * 1000.0), None);
                                     }
-                                    tracing::trace!(session = %batch.session, epoch = self.api_state.page_epoch.current(), revision = ?delivery.notification.context.as_ref().and_then(|c| c.input_revision), queue_us = batch.received.elapsed().as_micros(), "input queue delivery");
-                                    let current = self
-                                        .notifications_state
+                                    tracing::trace!(session = %batch.session, epoch = api_state.page_epoch.current(), revision = ?delivery.notification.context.as_ref().and_then(|c| c.input_revision), queue_us = batch.received.elapsed().as_micros(), "input queue delivery");
+                                    let current = notifications_state
                                         .subscriptions
                                         .get(&delivery.window)
                                         .is_some_and(|state| {
@@ -407,7 +423,7 @@ impl WebviewManager {
                                         continue;
                                     }
                                     delivered = true;
-                                    if let Some(window) = self.fig_id_map.get(&delivery.window) {
+                                    if let Some(window) = fig_id_map.get(&delivery.window) {
                                         window.emit_edit_buffer(delivery.channel, delivery.notification);
                                     }
                                 }
@@ -416,20 +432,26 @@ impl WebviewManager {
                                 }
                                 let caret_started = std::time::Instant::now();
                                 if !batch.empty
-                                    && let Err(err) = self.platform_state.handle(
+                                    && let Err(err) = platform_state.handle(
                                         PlatformBoundEvent::EditBufferChanged,
                                         window_target,
-                                        &self.fig_id_map,
-                                        &self.notifications_state,
-                            &self.shell_sessions,
+                                        &fig_id_map,
+                                        &notifications_state,
+                                        &shell_sessions,
                                     )
                                 {
                                     debug!(%err, "Failed to handle edit buffer position update");
                                 }
                                 if crate::latency::enabled() {
-                                    crate::latency::record("caret-update", &batch.session.to_string(), trace_revision, Some(caret_started.elapsed().as_secs_f64() * 1000.0), None);
+                                    crate::latency::record(
+                                        "caret-update",
+                                        &batch.session.to_string(),
+                                        trace_revision,
+                                        Some(caret_started.elapsed().as_secs_f64() * 1000.0),
+                                        None,
+                                    );
                                 }
-                                if let Some(window) = self.fig_id_map.get(&AUTOCOMPLETE_ID)
+                                if let Some(window) = fig_id_map.get(&AUTOCOMPLETE_ID)
                                     && (window.enabled() || batch.empty)
                                 {
                                     window.handle(
@@ -438,9 +460,9 @@ impl WebviewManager {
                                         } else {
                                             WindowEvent::Show
                                         },
-                                        &self.shell_sessions,
-                                        &self.platform_state,
-                                        &self.notifications_state,
+                                        &shell_sessions,
+                                        &platform_state,
+                                        &notifications_state,
                                         window_target,
                                     );
                                 }
@@ -449,38 +471,68 @@ impl WebviewManager {
                         Event::WindowEvent {
                             window_id,
                             window_event,
-                        } => match self.fig_id_map.get(&window_id) {
-                            Some(window_state) => {
-                                if window_state.enabled() || window_event.is_allowed_while_disabled() {
-                                    window_state.handle(
-                                        window_event,
-                                        &self.shell_sessions,
-                                        &self.platform_state,
-                                        &self.notifications_state,
-                                        window_target,
-                                    );
-                                } else {
-                                    trace!(
-                                        window_id =% window_state.window_id,
-                                        ?window_event,
-                                        "Ignoring event for disabled window"
-                                    );
+                        } => {
+                            if window_id == DASHBOARD_ID && !fig_id_map.contains_key(&DASHBOARD_ID) {
+                                if !window_event_activates_dashboard(&window_event) {
+                                    trace!(?window_event, "Skipping passive event for uncreated dashboard");
+                                    return;
                                 }
-                            },
-                            None => {
-                                // Late events for a removed window are discarded.
-                                warn!("No window {window_id} available for event");
-                                trace!(?window_event, "Event");
-                            },
+                                if let Some(mut options) = pending_dashboard.take() {
+                                    if !options.show_onboarding
+                                        && let Some(path) = initial_dashboard_route(&window_event)
+                                    {
+                                        options.page = Some(path.to_owned());
+                                    }
+                                    match create_dashboard_window(
+                                        Arc::clone(&api_state),
+                                        window_target,
+                                        options,
+                                        proxy.clone(),
+                                    ) {
+                                        Ok(webview_arc) => {
+                                            fig_id_map.insert(DASHBOARD_ID, webview_arc.clone());
+                                            window_id_map.insert(webview_arc.window.id(), webview_arc);
+                                        },
+                                        Err(err) => {
+                                            error!(%err, "Unable to lazily create dashboard WebView");
+                                            return;
+                                        },
+                                    }
+                                }
+                            }
+                            match fig_id_map.get(&window_id) {
+                                Some(window_state) => {
+                                    if window_state.enabled() || window_event.is_allowed_while_disabled() {
+                                        window_state.handle(
+                                            window_event,
+                                            &shell_sessions,
+                                            &platform_state,
+                                            &notifications_state,
+                                            window_target,
+                                        );
+                                    } else {
+                                        trace!(
+                                            window_id =% window_state.window_id,
+                                            ?window_event,
+                                            "Ignoring event for disabled window"
+                                        );
+                                    }
+                                },
+                                None => {
+                                    // Late events for a removed window are discarded.
+                                    warn!("No window {window_id} available for event");
+                                    trace!(?window_event, "Event");
+                                },
+                            }
                         },
                         Event::WindowEventAll { window_event } => {
-                            for window_state in self.window_id_map.values() {
+                            for window_state in window_id_map.values() {
                                 if window_state.enabled() || window_event.is_allowed_while_disabled() {
                                     window_state.handle(
                                         window_event.clone(),
-                                        &self.shell_sessions,
-                                        &self.platform_state,
-                                        &self.notifications_state,
+                                        &shell_sessions,
+                                        &platform_state,
+                                        &notifications_state,
                                         window_target,
                                     );
                                 } else {
@@ -520,12 +572,12 @@ impl WebviewManager {
                             }
                         },
                         Event::PlatformBoundEvent(native_event) => {
-                            if let Err(err) = self.platform_state.handle(
+                            if let Err(err) = platform_state.handle(
                                 native_event,
                                 window_target,
-                                &self.fig_id_map,
-                                &self.notifications_state,
-                            &self.shell_sessions,
+                                &fig_id_map,
+                                &notifications_state,
+                                &shell_sessions,
                             ) {
                                 debug!(%err, "Failed to handle native event");
                             }
@@ -540,7 +592,7 @@ impl WebviewManager {
                             let mut dialog = rfd::AsyncMessageDialog::new().set_title(title).set_description(body);
 
                             if let Some(parent) = parent
-                                && let Some(parent_window) = self.fig_id_map.get(&parent)
+                                && let Some(parent_window) = fig_id_map.get(&parent)
                             {
                                 dialog = dialog.set_parent(&parent_window.window);
                             }
@@ -597,13 +649,13 @@ impl WebviewManager {
                     });
                 },
                 WryEvent::MainEventsCleared => {
-                    for window in self.fig_id_map.values() {
-                        window.flush_geometry(&self.platform_state);
+                    for window in fig_id_map.values() {
+                        window.flush_geometry(&platform_state);
                         window.invalidate_geometry_screen();
                     }
                 },
                 WryEvent::NewEvents(_) => {
-                    for window in self.fig_id_map.values() { window.invalidate_geometry_screen(); }
+                    for window in fig_id_map.values() { window.invalidate_geometry_screen(); }
                 },
                 // tao raises these from a global `NSEvent` monitor and offers no way to turn
                 // them off; 2,090 of them in a seven-minute log, each one preparing a `trace!`
@@ -648,10 +700,53 @@ pub struct DashboardOptions {
     pub page: Option<String>,
 }
 
+fn window_event_activates_dashboard(event: &WindowEvent) -> bool {
+    match event {
+        WindowEvent::Show
+        | WindowEvent::NavigateRelative { .. }
+        | WindowEvent::NavigateAbsolute { .. }
+        | WindowEvent::Devtools => true,
+        WindowEvent::Batch(events) => events.iter().any(window_event_activates_dashboard),
+        _ => false,
+    }
+}
+
+fn initial_dashboard_route(event: &WindowEvent) -> Option<&str> {
+    match event {
+        WindowEvent::NavigateRelative { path } => Some(path.as_ref()),
+        WindowEvent::Batch(events) => events.iter().find_map(initial_dashboard_route),
+        _ => None,
+    }
+}
+
+fn create_dashboard_window(
+    api_state: Arc<ApplicationServices>,
+    event_loop: &tao::event_loop::EventLoopWindowTarget<Event>,
+    options: DashboardOptions,
+    proxy: EventLoopProxy,
+) -> anyhow::Result<Rc<WindowState>> {
+    let web_context_path = directories::fig_data_dir()?
+        .join("webcontexts")
+        .join(DASHBOARD_ID.0.as_ref());
+    let mut web_context = WebContext::new(Some(web_context_path));
+    let (window, webview) = build_dashboard(Arc::clone(&api_state), &mut web_context, event_loop, options)?;
+    let mut window_state = WindowState::new(
+        window,
+        DASHBOARD_ID,
+        webview,
+        web_context,
+        true,
+        self::url::dashboard(),
+        proxy,
+    )?;
+    window_state.page_epoch = api_state.page_epoch.clone();
+    Ok(Rc::new(window_state))
+}
+
 pub fn build_dashboard(
     state: Arc<ApplicationServices>,
     web_context: &mut WebContext,
-    event_loop: &EventLoop,
+    event_loop: &tao::event_loop::EventLoopWindowTarget<Event>,
     DashboardOptions {
         show_onboarding,
         visible,

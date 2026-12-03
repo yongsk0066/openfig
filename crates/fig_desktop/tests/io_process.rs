@@ -186,11 +186,31 @@ async fn real_directory_worker_preserves_names_and_reports_errors() {
 
 #[tokio::test]
 async fn helper_refuses_to_run_inside_the_callers_process_group() {
-    let status = tokio::process::Command::new(env!("CARGO_BIN_EXE_fig_io_worker"))
-        .arg("--stdio")
-        .stdin(std::process::Stdio::null())
-        .status()
-        .await
-        .unwrap();
-    assert!(!status.success());
+    for flag in ["--stdio", "--dir-worker"] {
+        let status = tokio::process::Command::new(env!("CARGO_BIN_EXE_fig_io_worker"))
+            .arg(flag)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .await
+            .unwrap();
+        assert!(!status.success(), "{flag} must refuse caller process group");
+    }
+}
+
+#[tokio::test]
+async fn directory_worker_pool_reuses_warm_worker_across_calls() {
+    let service = Service::new(env!("CARGO_BIN_EXE_fig_io_worker").into());
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    std::fs::write(dir_a.path().join("alpha"), "").unwrap();
+    std::fs::write(dir_b.path().join("beta"), "").unwrap();
+    assert_eq!(service.directory(dir_a.path().to_owned(), true).await.unwrap(), [
+        "alpha"
+    ]);
+    assert_eq!(service.directory(dir_b.path().to_owned(), true).await.unwrap(), [
+        "beta"
+    ]);
+    assert_eq!(service.directory(dir_a.path().to_owned(), false).await.unwrap(), [
+        "alpha"
+    ]);
 }

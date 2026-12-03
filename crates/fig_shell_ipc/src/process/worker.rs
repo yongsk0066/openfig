@@ -133,6 +133,47 @@ pub async fn serve() -> std::io::Result<()> {
     output.flush()
 }
 
+/// Persistent read-only directory enumeration loop. Accepts length-prefixed JSON `Job::Directory`
+/// frames on stdin without starting a Tokio runtime and exits cleanly when stdin closes.
+pub fn serve_directory_loop() -> std::io::Result<()> {
+    use std::io::{
+        Read,
+        Write,
+    };
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    loop {
+        let mut header = [0; 4];
+        match input.read_exact(&mut header) {
+            Ok(()) => {},
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(err) => return Err(err),
+        }
+        let size = u32::from_be_bytes(header) as usize;
+        if size > MAX_OUTPUT {
+            return Err(std::io::Error::other("I/O request exceeds 1 MiB"));
+        }
+        let mut bytes = vec![0; size];
+        input.read_exact(&mut bytes)?;
+        let job: Job = serde_json::from_slice(&bytes)?;
+        let response = match job {
+            Job::Directory { path, classify } => directory_names(&path, classify)
+                .map(Output::Directory)
+                .map_err(|e| format!("Failed listing directory in {}: {e}", path.display())),
+            Job::Run(_) => Err("Directory worker cannot execute commands".into()),
+        };
+        let bytes = serde_json::to_vec(&response)?;
+        if bytes.len() > MAX_FRAME {
+            return Err(std::io::Error::other("I/O response exceeds 16 MiB"));
+        }
+        output.write_all(&(bytes.len() as u32).to_be_bytes())?;
+        output.write_all(&bytes)?;
+        output.flush()?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

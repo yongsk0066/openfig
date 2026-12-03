@@ -583,9 +583,14 @@ impl DoctorCheck<Option<Shell>> for DotfileCheck {
             },
             Err(err @ InstallationError::PermissionDenied { .. }) => {
                 let message = err.verbose_message();
+                let mut info = Vec::new();
+                if let Some(detail) = message.message {
+                    info.push(detail.into());
+                }
+                info.push("".into());
                 Err(DoctorError::Error {
                     reason: message.title.into(),
-                    info: vec![message.message.unwrap().into(), "".into()],
+                    info,
                     fix: None,
                     error: None,
                 })

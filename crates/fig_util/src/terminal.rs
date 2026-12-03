@@ -30,6 +30,31 @@ pub const MACOS_TERMINALS: &[Terminal] = &[
     Terminal::Trae,
 ];
 
+/// Bundle ids of every supported macOS terminal ([`MACOS_TERMINALS`]), including alternate
+/// bundle identifiers handled by [`Terminal::from_bundle_id`].
+///
+/// Injected into `WindowServer::new` so AX observers are only registered on terminals rather than
+/// every running macOS application.
+pub fn tracked_bundle_ids() -> &'static [&'static str] {
+    static IDS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    IDS.get_or_init(|| {
+        let mut ids: Vec<&'static str> = MACOS_TERMINALS
+            .iter()
+            .filter_map(|terminal| match terminal.to_bundle_id() {
+                Some(Cow::Borrowed(id)) => Some(id),
+                Some(Cow::Owned(_)) | None => None,
+            })
+            .collect();
+        // Alternate bundle IDs accepted by `Terminal::from_bundle_id`.
+        for extra in ["com.mitchellh.ghostty.debug", "com.visualstudio.code.oss"] {
+            if !ids.contains(&extra) {
+                ids.push(extra);
+            }
+        }
+        ids
+    })
+}
+
 /// Bundle ids of every [`Terminal`] that renders its UI in a webview ([`Terminal::is_xterm`])
 /// and therefore needs `AXManualAccessibility` switched on before the caret can be read.
 ///
@@ -305,6 +330,7 @@ impl Terminal {
                 | Terminal::CursorNightly
                 | Terminal::Windsurf
                 | Terminal::WindsurfNext
+                | Terminal::Positron
                 | Terminal::Trae
         )
     }
@@ -403,10 +429,24 @@ mod tests {
     }
 
     #[test]
+    fn test_tracked_bundle_ids() {
+        let ids = tracked_bundle_ids();
+        for terminal in MACOS_TERMINALS {
+            let id = terminal.to_bundle_id().expect("MACOS_TERMINALS entry has bundle id");
+            assert!(ids.contains(&id.as_ref()), "missing tracked bundle id for {terminal:?}");
+        }
+        assert!(ids.contains(&"com.mitchellh.ghostty.debug"));
+        assert!(ids.contains(&"com.visualstudio.code.oss"));
+    }
+
+    #[test]
     fn test_xterm_bundle_ids() {
         let ids = xterm_bundle_ids();
         // every xterm terminal has a bundle id, so nothing is silently dropped
         assert_eq!(ids.len(), Terminal::iter().filter(Terminal::is_xterm).count());
+        assert!(Terminal::Positron.is_xterm());
+        assert_eq!(Terminal::Positron.completion_anchor(), CompletionAnchor::Xterm);
+        assert!(ids.contains(&"co.posit.positron"));
         for id in ids {
             assert!(Terminal::from_bundle_id(id).is_some_and(|t| t.is_xterm()));
         }

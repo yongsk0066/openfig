@@ -8,7 +8,6 @@ use std::collections::{
     BTreeSet,
     HashMap,
 };
-use std::sync::LazyLock;
 
 use fig_proto::shell::Action;
 use fig_settings::keybindings::{
@@ -51,9 +50,6 @@ const INSERTING_ACTIONS: &[&str] = &[
 pub fn may_insert(action: &str) -> bool {
     INSERTING_ACTIONS.contains(&action)
 }
-
-static ONLY_SHOW_ON_TAB: LazyLock<bool> =
-    LazyLock::new(|| fig_settings::settings::get_bool_or("autocomplete.onlyShowOnTab", false));
 
 /// A keybinding (`"ctrl+shift+Tab"`, `"arrowup"`) spelled the way [`SHELL_KEYS`] are, or `None`
 /// for text that names no key.
@@ -116,6 +112,7 @@ pub struct Interceptor {
     intercept: bool,
     intercept_global: bool,
     window_visible: bool,
+    only_show_on_tab_override: Option<bool>,
     mappings: HashMap<String, String>,
 }
 
@@ -126,6 +123,7 @@ impl Default for Interceptor {
             intercept: false,
             intercept_global: false,
             window_visible: false,
+            only_show_on_tab_override: None,
             mappings: HashMap::new(),
         };
         for KeyBinding { identifier, binding } in KeyBindings::load_hardcoded() {
@@ -171,11 +169,16 @@ impl Interceptor {
         self.intercept_global = false;
     }
 
+    fn only_show_on_tab(&self) -> bool {
+        self.only_show_on_tab_override
+            .unwrap_or_else(|| fig_settings::settings::get_bool_or("autocomplete.onlyShowOnTab", false))
+    }
+
     /// The action `key` triggers right now, if it is intercepted at all.
     pub fn action(&self, key: &str) -> Option<&str> {
         match (self.intercept_global, self.intercept) {
             (true, false) => {
-                if key == "tab" && *ONLY_SHOW_ON_TAB {
+                if key == "tab" && self.only_show_on_tab() {
                     Some("showAutocomplete")
                 } else {
                     match self.mappings.get(key).map(String::as_str) {
@@ -311,5 +314,17 @@ mod tests {
         interceptor.set_intercept_global(true);
         assert_eq!(interceptor.action("control+k"), Some("toggleAutocomplete"));
         assert_eq!(interceptor.action("down"), None);
+    }
+
+    #[test]
+    fn only_show_on_tab_reflects_live_setting_changes() {
+        let mut interceptor = Interceptor::default();
+        interceptor.set_intercept_global(true);
+        interceptor.only_show_on_tab_override = Some(false);
+        assert_eq!(interceptor.action("tab"), None);
+
+        interceptor.only_show_on_tab_override = Some(true);
+        assert_eq!(interceptor.action("tab"), Some("showAutocomplete"));
+        assert!(interceptor.forwarded().contains("tab"));
     }
 }

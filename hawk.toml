@@ -1,10 +1,10 @@
 # hawk (astral-sh) — workspace-aware lint for unnecessary `pub` visibility.
 #
 # hawk uses `rustc_private`, so it must run on the toolchain it was built
-# against (1.98.1, the same one this repo pins). Vendored crates are not ours
+# against (1.100.0, the same one this repo pins). Vendored crates are not ours
 # to edit, so keep them out of the analysis:
 #
-#   cargo +1.98.1 hawk check --manifest-path Cargo.toml \
+#   cargo +1.100.0 hawk check --manifest-path Cargo.toml \
 #       --exclude-crate accessibility \
 #       --exclude-crate accessibility_sys
 #
@@ -15,7 +15,7 @@
 # hawk is experimental and stays out of the CI gate; run it by hand now and
 # then.
 
-# Only these two binaries ship. Without a hawk.toml hawk would treat every
+# Only these four binaries ship. Without a hawk.toml hawk would treat every
 # workspace binary as production, which would include the `fig-api-mock` test
 # server and make everything it touches look reachable.
 
@@ -23,6 +23,16 @@
 package = "fig_desktop"
 bin = "fig_desktop"
 reason = "shipped desktop app binary"
+
+[[production]]
+package = "fig_desktop"
+bin = "fig_io_worker"
+reason = "shipped isolated I/O worker binary"
+
+[[production]]
+package = "fig_desktop"
+bin = "fig_native_worker"
+reason = "shipped isolated native query/icon worker binary"
 
 [[production]]
 package = "fig_cli"

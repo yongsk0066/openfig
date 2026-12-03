@@ -13,7 +13,6 @@ use fig_proto::local::{
     OpenUiElementCommand,
     PromptAccessibilityCommand,
     QuitCommand,
-    RestartSettingsListenerCommand,
     UiElement,
     command,
     command_response,
@@ -30,11 +29,6 @@ use crate::{
 };
 
 type Result<T, E = crate::Error> = std::result::Result<T, E>;
-
-pub async fn restart_settings_listener() -> Result<()> {
-    let command = command::Command::RestartSettingsListener(RestartSettingsListenerCommand {});
-    send_command_to_socket(command).await
-}
 
 pub async fn open_ui_element(element: UiElement, route: Option<String>) -> Result<()> {
     let command = command::Command::OpenUiElement(OpenUiElementCommand {

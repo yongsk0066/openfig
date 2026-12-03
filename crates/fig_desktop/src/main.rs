@@ -61,7 +61,6 @@ use webview::{
     DashboardOptions,
     WebviewManager,
     build_autocomplete,
-    build_dashboard,
     url,
 };
 
@@ -160,20 +159,11 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         },
     };
-    if let Err(err) = webview_manager.build_webview(
-        DASHBOARD_ID,
-        build_dashboard,
-        DashboardOptions {
-            show_onboarding: !fig_settings::state::get_bool_or("desktop.completedOnboarding", false),
-            visible,
-            page,
-        },
-        true,
-        url::dashboard,
-    ) {
-        error!(%err, "Unable to create WebView");
-        return ExitCode::FAILURE;
-    }
+    webview_manager.configure_dashboard(DashboardOptions {
+        show_onboarding: !fig_settings::state::get_bool_or("desktop.completedOnboarding", false),
+        visible,
+        page,
+    });
     if let Err(err) = webview_manager.build_webview(
         AUTOCOMPLETE_ID,
         build_autocomplete,

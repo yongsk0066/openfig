@@ -162,6 +162,7 @@ struct WindowServerInner {
     observers: HashMap<ApplicationSpecifier, AXObserver<AccessibilityCallbackData>, fnv::FnvBuildHasher>,
     sender: Sender<WindowServerEvent>,
     own_bundle_id: &'static str,
+    tracked_bundle_ids: &'static [&'static str],
     xterm_bundle_ids: &'static [&'static str],
 }
 
@@ -170,6 +171,7 @@ impl WindowServer {
         main_thread: MainThreadMarker,
         sender: Sender<WindowServerEvent>,
         own_bundle_id: &'static str,
+        tracked_bundle_ids: &'static [&'static str],
         xterm_bundle_ids: &'static [&'static str],
     ) -> Self {
         let mut inner = WindowServerInner {
@@ -178,6 +180,7 @@ impl WindowServer {
             observers: Default::default(),
             sender: sender.clone(),
             own_bundle_id,
+            tracked_bundle_ids,
             xterm_bundle_ids,
         };
         let center = NotificationCenter::workspace_center();
@@ -381,6 +384,23 @@ impl WindowServerInner {
             return;
         }
 
+        if from_activation {
+            let _ = self.sender.send(WindowServerEvent::FocusRequested { app: key.clone() });
+        }
+
+        if already_registered {
+            debug!("app {} is already registered", key.bundle_id);
+            return;
+        }
+
+        // Only attach AXObservers to supported terminals. Non-terminal app switches are already
+        // reported via NSWorkspace activation (`FocusRequested` above), so observing their window
+        // moves and UI destruction would only wake the main loop unnecessarily.
+        if !self.tracked_bundle_ids.contains(&key.bundle_id.as_str()) {
+            debug!("Skipping AX observer for non-terminal bundle id {:?}", key.bundle_id);
+            return;
+        }
+
         // SAFETY:
         // Operation: the `AXUIElementCreateApplication` FFI call.
         // Contract (HIServices): takes a `pid_t` and returns a `+1` `AXUIElementRef` (Create
@@ -392,15 +412,6 @@ impl WindowServerInner {
         // UIElement::from_borrowed retain independently; this guard releases the original.
         let owned_ax_ref = OwnedAxRef(unsafe { AXUIElementCreateApplication(pid) });
         let ax_ref = owned_ax_ref.0;
-
-        if from_activation {
-            let _ = self.sender.send(WindowServerEvent::FocusRequested { app: key.clone() });
-        }
-
-        if already_registered {
-            debug!("app {} is already registered", key.bundle_id);
-            return;
-        }
 
         if self.xterm_bundle_ids.contains(&key.bundle_id.as_str()) {
             unsafe { UIElement::from_borrowed(ax_ref) }

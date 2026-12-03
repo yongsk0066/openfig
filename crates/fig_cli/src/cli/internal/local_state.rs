@@ -4,21 +4,16 @@ use clap::{
     Args,
     Subcommand,
 };
-use crossterm::style::Stylize;
 use eyre::{
     Result,
     eyre,
 };
-use fig_ipc::local::restart_settings_listener;
-use fig_util::PRODUCT_NAME;
 use serde_json::json;
 
 use crate::cli::OutputFormat;
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum LocalStateSubcommand {
-    /// Reload the state listener
-    Init,
     /// List all the settings
     All {
         #[arg(long, short, value_enum, default_value_t)]
@@ -47,27 +42,7 @@ pub struct LocalStateArgs {
 
 impl LocalStateArgs {
     pub async fn execute(&self) -> Result<()> {
-        macro_rules! print_connection_error {
-            () => {
-                println!(
-                    "\n{}\n{PRODUCT_NAME} might not be running, to launch {PRODUCT_NAME} run: {}\n",
-                    format!("Unable to connect to {PRODUCT_NAME}").bold(),
-                    "fig launch".magenta()
-                )
-            };
-        }
-
         match self.cmd {
-            Some(LocalStateSubcommand::Init) => match restart_settings_listener().await {
-                Ok(()) => {
-                    println!("\nState listener restarted\n");
-                    Ok(())
-                },
-                Err(err) => {
-                    print_connection_error!();
-                    Err(err.into())
-                },
-            },
             Some(LocalStateSubcommand::All { format }) => {
                 let state = fig_settings::state::all()?;
                 match format {

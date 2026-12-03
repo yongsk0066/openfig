@@ -6,12 +6,7 @@ version = 2
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
-
-ignore = [
-  # paste 1.0.15 is unmaintained but has no replacement and no known defect;
-  # fig_desktop and fig_util use it directly.
-  "RUSTSEC-2024-0436",
-]
+ignore = []
 
 [licenses]
 version = 2

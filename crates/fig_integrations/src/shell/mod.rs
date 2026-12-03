@@ -332,14 +332,24 @@ impl ShellScriptShellIntegration {
 
     fn get_contents(&self) -> String {
         let Self { shell, when, path } = self;
+        let bundle = crate::cli_link::installed_bundle();
         let rcfile = match path.file_name().and_then(|x| x.to_str()) {
             Some(name) => format!(" --rcfile {}", get_prefix(name)),
             None => "".into(),
         };
-        match self.shell {
-            Shell::Zsh => format!(
-                r#"[ -x ~/.local/bin/{CLI_BINARY_NAME} ] && [[ ~/.local/bin/{CLI_BINARY_NAME} -ef "{bundle}/Contents/MacOS/{CLI_BINARY_NAME}" ]] && eval "$(~/.local/bin/{CLI_BINARY_NAME} init {shell} {when}{rcfile})""#,
-                bundle = crate::cli_link::installed_bundle().display()
+        match (self.shell, when) {
+            // `pre` only ensures `~/.local/bin` is in PATH; run inline in zsh to avoid spawning
+            // `q init` twice on every login shell startup.
+            (Shell::Zsh, When::Pre) => format!(
+                r#"[[ -d "${{HOME}}/.local/bin" && ":$PATH:" != *":${{HOME}}/.local/bin:"* ]] && [ -x ~/.local/bin/{CLI_BINARY_NAME} ] && [[ ~/.local/bin/{CLI_BINARY_NAME} -ef "{bundle}/Contents/MacOS/{CLI_BINARY_NAME}" ]] && PATH="${{PATH:+"$PATH:"}}${{HOME}}/.local/bin""#,
+                bundle = bundle.display()
+            ),
+            // `post` only installs interactive ZLE hooks once per shell; guard against
+            // non-interactive shells and duplicate `.zprofile` + `.zshrc` spawns before invoking `q
+            // init`.
+            (Shell::Zsh, When::Post) => format!(
+                r#"[[ -o interactive && -z "${{_fig_sock-}}" ]] && [ -x ~/.local/bin/{CLI_BINARY_NAME} ] && [[ ~/.local/bin/{CLI_BINARY_NAME} -ef "{bundle}/Contents/MacOS/{CLI_BINARY_NAME}" ]] && eval "$(~/.local/bin/{CLI_BINARY_NAME} init {shell} {when}{rcfile})""#,
+                bundle = bundle.display()
             ),
         }
     }

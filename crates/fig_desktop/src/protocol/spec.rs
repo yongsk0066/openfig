@@ -190,13 +190,19 @@ fn relativize(path: &Path) -> &Path {
 /// Resolves a request path inside `root`, rejecting anything that escapes it.
 ///
 /// Both sides are canonicalized before the prefix check, so a symlink inside `root` that points
-/// outside of it is rejected too.
+/// outside of it is rejected too. Production roots come pre-canonicalized from `SPEC_ROOTS`, so
+/// the fast path checks `path.starts_with(root)` before falling back to canonicalizing `root`.
 async fn resolve_in_root(root: &Path, uri_path: &Path) -> Option<PathBuf> {
-    let root = tokio::fs::canonicalize(root).await.ok()?;
     let path = tokio::fs::canonicalize(root.join(relativize(uri_path))).await.ok()?;
 
     // dont allow escaping the spec dir
-    if !path.starts_with(&root) || !tokio::fs::metadata(&path).await.is_ok_and(|meta| meta.is_file()) {
+    let inside = if path.starts_with(root) {
+        true
+    } else {
+        let canonical_root = tokio::fs::canonicalize(root).await.ok()?;
+        path.starts_with(&canonical_root)
+    };
+    if !inside || !tokio::fs::metadata(&path).await.is_ok_and(|meta| meta.is_file()) {
         return None;
     }
 
